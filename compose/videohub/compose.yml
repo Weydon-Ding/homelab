@@ -1,0 +1,258 @@
+networks:
+  user-network:       # 用户交互层网络（对外暴露）
+    driver: bridge
+  resource-network:   # 资源管理层网络（中转）
+    driver: bridge
+  data-network:       # 数据支撑层网络（内部）
+    driver: bridge
+
+services:
+  # ------------------------------
+  # 第一层：用户交互层（加入 user + resource 网络）
+  # ------------------------------
+  seerr:
+   image: ghcr.io/seerr-team/seerr:latest
+   init: true
+   container_name: seerr
+   environment:
+     - LOG_LEVEL=debug
+     - TZ=${TZ}
+     - PORT=5055 #optional
+   ports:
+     - 5055:5055
+   volumes:
+     - ${CONFIG_ROOT}/jellyseerr:/app/config
+   healthcheck:
+     test: wget --no-verbose --tries=1 --spider http://localhost:5055/api/v1/status || exit 1
+     start_period: 20s
+     timeout: 3s
+     interval: 15s
+     retries: 3
+   restart: unless-stopped
+   networks:
+     - user-network
+     - resource-network
+   depends_on:
+     - sonarr
+     - radarr
+     - jellyfin
+
+  stash:
+    image: stashapp/stash:latest
+    container_name: stash
+    restart: unless-stopped
+    ## the container's port must be the same with the STASH_PORT in the environment section
+    ports:
+      - "9999:9999"
+    ## If you intend to use stash's DLNA functionality uncomment the below network mode and comment out the above ports section
+    # network_mode: host
+    networks:
+      - user-network
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "10"
+        max-size: "2m"
+    environment:
+      - HTTP_PROXY=${PROXY_URL}:${PROXY_PORT}
+      - HTTPS_PROXY=${PROXY_URL}:${PROXY_PORT}
+      - NO_PROXY=localhost,jellyfin,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      - STASH_STASH=/data/
+      - STASH_GENERATED=/generated/
+      - STASH_METADATA=/metadata/
+      - STASH_CACHE=/cache/
+      ## Adjust below to change default port (9999)
+      - STASH_PORT=9999
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      ## Adjust below paths (the left part) to your liking.
+      ## E.g. you can change ./config:/root/.stash to ./stash:/root/.stash
+      ## The left part is the path on your host, the right part is the path in the stash container.
+
+      ## Keep configs, scrapers, and plugins here.
+      - ${CONFIG_ROOT}/stash/config:/root/.stash
+      ## Point this at your collection.
+      ## The left side is where your collection is on your host, the right side is where it will be in stash.
+      - ${VIDEO_ROOT}:/data
+      ## This is where your stash's metadata lives
+      - ${CONFIG_ROOT}/stash/metadata:/metadata
+      ## Any other cache content.
+      - ${CONFIG_ROOT}/stash/cache:/cache
+      ## Where to store binary blob data (scene covers, images)
+      - ${CONFIG_ROOT}/stash/blobs:/blobs
+      ## Where to store generated content (screenshots,previews,transcodes,sprites)
+      - ${CONFIG_ROOT}/stash/generated:/generated
+    depends_on:
+      - jellyfin
+
+  jellyfin:
+    image: linuxserver/jellyfin:latest
+    container_name: jellyfin
+    environment:
+      #- JELLYFIN_PublishedServerUrl=http://192.168.0.5 #optional
+      - HTTP_PROXY=${PROXY_URL}:${PROXY_PORT}
+      - HTTPS_PROXY=${PROXY_URL}:${PROXY_PORT}
+      - NO_PROXY=localhost,jellyseerr,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    restart: unless-stopped
+    volumes:
+      - ${CONFIG_ROOT}/jellyfin:/config
+      - ${VIDEO_ROOT}:/data
+      - ${BACKUP_ROOT}:/backup
+    ports:
+      - 8096:8096
+      #- 8920:8920 #optional
+      #- 7359:7359/udp #optional
+      #- 1900:1900/udp #optional
+    networks:
+      - user-network
+
+  # ------------------------------
+  # 第二层：资源管理层（加入 resource + data 网络）
+  # ------------------------------
+  radarr:
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    restart: unless-stopped
+    image: linuxserver/radarr:latest
+    container_name: radarr
+    volumes:
+      - ${CONFIG_ROOT}/radarr:/config
+      #- ${VIDEO_ROOT}/movies:/movies #optional
+      - ${BACKUP_ROOT}/movies:/backup #optional
+      - ${DOWNLOAD_ROOT}:/downloads #optional
+    ports:
+      - 7878:7878
+    networks:
+      - resource-network
+      - data-network
+    #depends_on:
+      #- prowlarr
+      #- qbittorrent
+
+  sonarr:
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    restart: unless-stopped
+    image: linuxserver/sonarr:latest
+    container_name: sonarr
+    volumes:
+      - ${CONFIG_ROOT}/sonarr:/config
+      #- ${VIDEO_ROOT}/tvseries:/tv #optional
+      - ${BACKUP_ROOT}/tvseries:/backup #optional
+      - ${DOWNLOAD_ROOT}:/downloads #optional
+      #- ${CONFIG_ROOT}/Glossarr/certs/ca.crt:/custom-cont-init.d/glossarr-ca.crt:ro
+      #- ${CONFIG_ROOT}/Glossarr/trust-glossarr-ca.sh:/custom-cont-init.d/trust-glossarr-ca.sh:ro
+    #extra_hosts:
+    #  - "skyhook.sonarr.tv:192.168.10.66"
+    ports:
+      - 8989:8989
+    networks:
+      - resource-network
+      - data-network
+    #depends_on:
+      #- prowlarr
+      #- qbittorrent
+
+  # ------------------------------
+  # 第三层：数据支撑层（仅加入 data 网络）
+  # ------------------------------
+  jproxy:
+    image: luckypuppy514/jproxy:latest
+    container_name: jproxy
+    restart: unless-stopped
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - JAVA_OPTS=-Xms512m -Xmx512m -Dhttp.proxyHost=${PROXY_HOST} -Dhttp.proxyPort=${PROXY_PORT}
+    ports:
+      - 8117:8117
+    volumes:
+      - ${CONFIG_ROOT}/jproxy/database:/app/database
+
+
+  prowlarr:
+   environment:
+     - PUID=${PUID}
+     - PGID=${PGID}
+     - TZ=${TZ}
+   restart: unless-stopped
+   image: linuxserver/prowlarr:latest
+   container_name: prowlarr
+   volumes:
+     - ${CONFIG_ROOT}/prowlarr:/config
+   ports:
+     - 9696:9696
+   networks:
+     - data-network
+   depends_on:
+     - flaresolverr
+
+  flaresolverr:
+   image: flaresolverr/flaresolverr:latest
+   container_name: flaresolverr
+   environment:
+     - LOG_LEVEL=info
+     - LOG_HTML=false
+     - CAPTCHA_SOLVER=none
+     - TZ=${TZ}
+   ports:
+     - 8191:8191
+   networks:
+     - data-network
+   restart: unless-stopped
+
+  bili-sync-rs:
+   # 不推荐使用 latest 这种模糊的 tag，最好直接指明版本号
+    image: amtoaer/bili-sync-rs:latest
+    restart: unless-stopped
+    network_mode: bridge
+   # 该选项请仅在日志终端支持彩色输出时启用，否则日志中可能会出现乱码
+    tty: true
+   # 非必需设置项，推荐设置为宿主机用户的 uid 及 gid (`$uid:$gid`)
+   # 可以执行 `id ${user}` 获取 `user` 用户的 uid 及 gid
+   # 程序下载的所有文件权限将与此处的用户保持一致，不设置默认为 Root
+    user: ${PUID}:${PGID}
+    hostname: bili-sync-rs
+    container_name: bili-sync-rs
+   # 程序默认绑定 0.0.0.0:12345 运行 http 服务
+   # 可同时修改 compose 文件与 config.toml 变更服务运行的端口
+    ports:
+      - 12345:12345
+    volumes:
+     # 还需要有一些其它必要的挂载，包括 up 主信息位置、视频下载位置
+     # 这些目录不是固定的，只需要确保此处的挂载与 bili-sync-rs 的配置文件相匹配
+      - ${CONFIG_ROOT}/bili-sync-rs:/app/.config/bili-sync
+      - ${CONFIG_ROOT}/jellyfin/data/metadata/People:/app/.config/bili-sync/upper_face
+      - ${DOWNLOAD_ROOT}:/downloads
+      - ${VIDEO_ROOT}/tvshows:/downloads/tvshows
+   # 如果你使用的是群晖系统，请移除最后的 logging 配置，否则会导致日志不显示
+    logging:
+      driver: "local"
+
+  qbittorrent:
+    image: linuxserver/qbittorrent:latest
+    container_name: qbittorrent
+    environment:
+      - PUID=0
+      - PGID=0
+      - TZ=${TZ}
+      - WEBUI_PORT=8282
+      - TORRENTING_PORT=6881
+    volumes:
+      - ${CONFIG_ROOT}/qbittorrent:/config
+      - ${DOWNLOAD_ROOT}:/downloads
+    ports:
+      - 8282:8282
+      - 6881:6881
+      - 6881:6881/udp
+    restart: unless-stopped
+    networks:
+      - data-network

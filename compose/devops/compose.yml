@@ -1,0 +1,55 @@
+networks:
+  gitea:
+    external: false
+
+services:
+  server:
+    image: gitea/gitea:latest
+    container_name: gitea
+    environment:
+      - USER_UID=${PUID}
+      - USER_GID=${PGID}
+      - HTTP_PROXY=${PROXY_URL}
+      - HTTPS_PROXY=${PROXY_URL}
+      - NO_PROXY=localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/1
+    restart: unless-stopped
+    networks:
+      - gitea
+    volumes:
+      - ./data:/data
+      - ./timezone:/etc/timezone:ro
+      - ./localtime:/etc/localtime:ro
+    ports:
+      - "3000:3000"
+      - "222:22"
+
+  gitea-mcp:
+    image: gitea/gitea-mcp-server:latest
+    container_name: gitea-mcp
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - GITEA_HOST=http://192.168.10.66:3000
+      - GITEA_ACCESS_TOKEN=9a3bb6a8cc63ad2b7835e82ba6a1ed475d55650d
+      # 自签证书场景可开启跳过SSL验证
+      - GITEA_INSECURE=true
+    command: /app/gitea-mcp -t http --port 8080
+
+  opengist:
+    image: thomiceli/opengist:latest
+    container_name: opengist
+    restart: unless-stopped
+    ports:
+      - "6157:6157" # HTTP port
+      - "2222:2222" # SSH port, can be removed if you don't use SSH
+    volumes:
+      - "./opengist:/opengist"
+    environment:
+      #UID: 1000
+      #GID: 1000
+      - OG_GITEA_CLIENT_KEY=f365cea4-9055-4379-8ba7-a7d98d4d4fc3
+      - OG_GITEA_SECRET=gto_orjbaiskzpaxidboq3ypohocznty43xqygclmsptly6siv2jiwzq
+      - OG_GITEA_URL=http://192.168.10.66:3000
+    networks:
+      - gitea
